@@ -1,0 +1,211 @@
+version: '3.8'
+
+services:
+  # Consul for Vault HA
+  consul:
+    image: consul:1.16
+    container_name: consul
+    command: agent -server -bootstrap-expect=1 -ui -client=0.0.0.0 -bind=0.0.0.0
+    ports:
+      - "8500:8500"
+    volumes:
+      - consul_data:/consul/data
+    networks:
+      - hummingbot-infra
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # HashiCorp Vault
+  vault:
+    build:
+      context: ../vault-service
+      dockerfile: Dockerfile
+    container_name: vault
+    ports:
+      - "8200:8200"
+    volumes:
+      - vault_data:/vault/data
+      - vault_logs:/vault/logs
+      - vault_certs:/vault/certs
+      - ./vault-init.sh:/vault/scripts/vault-init.sh
+    environment:
+      - VAULT_ADDR=https://vault:8200
+      - VAULT_CACERT=/vault/certs/vault.crt
+      - VAULT_SKIP_VERIFY=true
+    depends_on:
+      consul:
+        condition: service_healthy
+    networks:
+      - hummingbot-infra
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  # Signing Service API
+  signing-service:
+    build:
+      context: ../signing-service
+      dockerfile: Dockerfile
+    container_name: signing-service
+    ports:
+      - "8000:8000"
+    environment:
+      - VAULT_URL=https://vault:8200
+      - VAULT_TOKEN=${VAULT_TOKEN}
+      - VAULT_ROLE_ID=${VAULT_ROLE_ID}
+      - VAULT_SECRET_ID=${VAULT_SECRET_ID}
+      - JWT_SECRET=${JWT_SECRET}
+      - ENABLE_MTLS=true
+    volumes:
+      - signing_logs:/var/log/signing-service
+    depends_on:
+      vault:
+        condition: service_healthy
+    networks:
+      - hummingbot-infra
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  # Elasticsearch
+  elasticsearch:
+    build:
+      context: ../monitoring/elasticsearch
+      dockerfile: Dockerfile
+    container_name: elasticsearch
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    networks:
+      - hummingbot-infra
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9200/_cluster/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  # Logstash
+  logstash:
+    build:
+      context: ../monitoring/logstash
+      dockerfile: Dockerfile
+    container_name: logstash
+    ports:
+      - "5044:5044"
+      - "9600:9600"
+    volumes:
+      - vault_logs:/var/log/vault
+      - signing_logs:/var/log/signing-service
+    environment:
+      - LS_JAVA_OPTS=-Xmx256m -Xms256m
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - hummingbot-infra
+    restart: unless-stopped
+
+  # Kibana
+  kibana:
+    build:
+      context: ../monitoring/kibana
+      dockerfile: Dockerfile
+    container_name: kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - hummingbot-infra
+    restart: unless-stopped
+
+  # Prometheus
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ../prometheus-grafana/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    networks:
+      - hummingbot-infra
+    restart: unless-stopped
+
+  # Grafana
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ../prometheus-grafana/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    depends_on:
+      - prometheus
+    networks:
+      - hummingbot-infra
+    restart: unless-stopped
+
+  # Filebeat for log collection
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.11.0
+    container_name: filebeat
+    user: root
+    volumes:
+      - vault_logs:/var/log/vault
+      - signing_logs:/var/log/signing-service
+      - ./filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+    environment:
+      - ELASTICSEARCH_HOSTS=elasticsearch:9200
+      - KIBANA_HOST=kibana:5601
+    depends_on:
+      - elasticsearch
+      - kibana
+    networks:
+      - hummingbot-infra
+    restart: unless-stopped
+
+volumes:
+  consul_data:
+  vault_data:
+  vault_logs:
+  vault_certs:
+  signing_logs:
+  elasticsearch_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  hummingbot-infra:
+    driver: bridge
