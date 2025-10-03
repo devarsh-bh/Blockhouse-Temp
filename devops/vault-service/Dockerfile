@@ -1,4 +1,4 @@
-FROM vault:1.15.2
+FROM  hashicorp/vault:1.15.2
 
 # Install additional tools for KMS integration
 RUN apk add --no-cache curl jq

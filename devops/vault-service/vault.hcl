@@ -39,8 +39,15 @@ audit_device "file" {
 # Seal configuration for KMS auto-unseal
 seal "awskms" {
   region     = "us-east-1"
-  kms_key_id = "alias/vault-unseal-key"
+  kms_key_id = "alias/vault-unseal"
   endpoint   = "https://kms.us-east-1.amazonaws.com"
+  # Optional: specify access key and secret key (not recommended for production)
+  # access_key = "your-access-key"
+  # secret_key = "your-secret-key"
+  # Optional: specify session token for temporary credentials
+  # session_token = "your-session-token"
+  # Optional: specify IAM role ARN for cross-account access
+  # iam_role_arn = "arn:aws:iam::account:role/vault-kms-role"
 }
 
 # High availability configuration
@@ -62,9 +69,9 @@ disable_mlock = false
 disable_cache = false
 disable_ui = false
 
-# Telemetry
-telemetry {
-  prometheus_retention_time = "30s"
-  disable_hostname = false
-  enable_hostname_label = true
-}
+// # Telemetry
+// telemetry {
+//   prometheus_retention_time = "30s"
+//   disable_hostname = false
+//   enable_hostname_label = true
+// }

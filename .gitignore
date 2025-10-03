@@ -1,0 +1,10 @@
+.venv
+.env
+backups/
+data/
+logs/
+.idea/
+.vscode/
+.DS_Store
+
+__pycache__/

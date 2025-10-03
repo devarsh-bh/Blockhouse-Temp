@@ -14,11 +14,23 @@ done
 # Check if Vault is already initialized
 if vault status | grep -q "Initialized.*true"; then
   echo "Vault is already initialized"
+  # Check if Vault is sealed
+  if vault status | grep -q "Sealed.*true"; then
+    echo "Vault is sealed but should auto-unseal with KMS. Checking..."
+    # Wait a moment for auto-unseal to work
+    sleep 5
+    if vault status | grep -q "Sealed.*false"; then
+      echo "Vault auto-unsealed successfully with KMS"
+    else
+      echo "Warning: Vault is still sealed. KMS auto-unseal may not be working properly."
+    fi
+  fi
   exit 0
 fi
 
 # Initialize Vault
 echo "Initializing Vault with 5 key shares and 3 key threshold..."
+echo "Note: With KMS auto-unseal, Vault will automatically unseal after initialization"
 vault operator init -key-shares=5 -key-threshold=3 -format=json > /vault/init.json
 
 # Extract unseal keys and root token
@@ -31,11 +43,16 @@ echo "Vault initialized successfully!"
 echo "Root token: $ROOT_TOKEN"
 echo "Unseal keys saved to /vault/init.json"
 
-# Unseal Vault
-echo "Unsealing Vault..."
-vault operator unseal $UNSEAL_KEY_1
-vault operator unseal $UNSEAL_KEY_2
-vault operator unseal $UNSEAL_KEY_3
+# Check if Vault is already unsealed (KMS auto-unseal)
+if vault status | grep -q "Sealed.*false"; then
+  echo "Vault is already unsealed (KMS auto-unseal working)"
+else
+  echo "Vault is sealed. Attempting manual unseal..."
+  echo "Note: With KMS auto-unseal, this should not be necessary after restart"
+  vault operator unseal $UNSEAL_KEY_1
+  vault operator unseal $UNSEAL_KEY_2
+  vault operator unseal $UNSEAL_KEY_3
+fi
 
 # Set root token
 export VAULT_TOKEN=$ROOT_TOKEN
