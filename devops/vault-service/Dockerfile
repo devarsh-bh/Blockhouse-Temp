@@ -6,6 +6,7 @@ RUN apk add --no-cache curl jq
 # Copy configuration files
 COPY vault.hcl /vault/config/
 COPY scripts/ /vault/scripts/
+COPY certs/ /vault/certs/
 
 # Create necessary directories
 RUN mkdir -p /vault/data /vault/logs
