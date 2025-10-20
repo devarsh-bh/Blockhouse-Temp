@@ -39,8 +39,29 @@ class SetSecretResponse(BaseModel):
 
 class GetClientYAMLRequest(BaseModel):
     client_id: str = Field(..., description="Client identifier")
+    account_id: str = Field(None, description="Account identifier")
 
 class HealthResponse(BaseModel):
     status: str
     vault_connected: bool
     timestamp: str
+
+class GeneratePwdFileRequest(BaseModel):
+    client_id: str = Field(..., description="Client identifier")
+    account_id: str = Field(..., description="Account identifier")
+
+class SetPwdsRequest(BaseModel):
+    client_id: str = Field(..., description="Client identifier")
+    secret_path: str = Field(..., description="Path to the secret in Vault")
+    secret_data: str = Field(..., description="Secret data")
+    raw_password: str = Field(..., description="Raw password")
+
+class SetPwdsResponse(BaseModel):
+    status: str
+    timestamp: str
+
+class GetPwdsResponse(BaseModel):
+    status: str
+    timestamp: str
+    secret_data: str
+    raw_password: str

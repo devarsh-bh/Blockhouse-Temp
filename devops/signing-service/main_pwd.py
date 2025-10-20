@@ -23,7 +23,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from config import Settings
 from vault_client import VaultClient
-from models import AuthRequest, CreateClientRequest, CreateClientResponse, SecretRequest, SecretResponse, SetSecretRequest, SetSecretResponse, GetClientYAMLRequest, HealthResponse
+from models import *
 
 # Configure structured logging
 structlog.configure(
@@ -232,16 +232,11 @@ async def create_client(request: CreateClientRequest):
         # Create client in Vault
         client_secret = secrets.token_hex(32)
 
-        # check if the client already exists
-        # try:
-        #     if await vault_client.get_secret(f"clients/{request.client_id}"):
-        #         raise HTTPException(
-        #             status_code=status.HTTP_400_BAD_REQUEST,
-        #             detail="Client already exists",
-        #         )
-        # except Exception as e:
-        #     print("Client already exists False")
-        #     raise
+        if await vault_client.get_secret(f"clients/{request.client_id}"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Client already exists",
+            )
 
         # create client in Vault
         await vault_client.set_secret(f"clients/{request.client_id}", client_secret)
@@ -264,6 +259,8 @@ async def create_client(request: CreateClientRequest):
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to create client", error=str(e))
         REQUEST_COUNT.labels(method="POST", endpoint="/create-client", status="500").inc()
@@ -294,7 +291,7 @@ async def get_pwd(request: SecretRequest, claims: Dict[str, Any] = Depends(verif
         #     )
 
         # Get secret from Vault
-        secret_data = await vault_client.get_secret(request.secret_path)
+        secret_data = await vault_client.get_secret(f"{request.client_id}/{request.secret_path}")
 
         # # Wrap the secret
         # wrapped_token = await vault_client.wrap_secret(secret_data, request.wrap_ttl)
@@ -308,7 +305,7 @@ async def get_pwd(request: SecretRequest, claims: Dict[str, Any] = Depends(verif
         )
 
         # Update metrics
-        REQUEST_COUNT.labels(method="POST", endpoint="/get-secret", status="200").inc()
+        REQUEST_COUNT.labels(method="POST", endpoint="/get-pwd", status="200").inc()
         VAULT_OPERATIONS.labels(
             operation="get_secret", client_id=request.client_id, status="success"
         ).inc()
@@ -323,7 +320,7 @@ async def get_pwd(request: SecretRequest, claims: Dict[str, Any] = Depends(verif
         raise
     except Exception as e:
         logger.error("Unexpected error", error=str(e))
-        REQUEST_COUNT.labels(method="POST", endpoint="/get-secret", status="500").inc()
+        REQUEST_COUNT.labels(method="POST", endpoint="/get-pwd", status="500").inc()
         VAULT_OPERATIONS.labels(
             operation="get_secret", client_id=request.client_id, status="error"
         ).inc()
@@ -332,8 +329,31 @@ async def get_pwd(request: SecretRequest, claims: Dict[str, Any] = Depends(verif
             detail="Internal server error",
         )
     finally:
-        REQUEST_DURATION.labels(method="POST", endpoint="/get-secret").observe(
+        REQUEST_DURATION.labels(method="POST", endpoint="/get-pwd").observe(
             time.time() - start_time
+        )
+
+
+@app.post("/generate-pwd-file")
+async def generate_pwd_file(request: GeneratePwdFileRequest, claims: Dict[str, Any] = Depends(verify_jwt_token)):
+    """Generate a password file"""
+    start_time = time.time()
+    #  get password from Vault
+    try:
+        path = f"{request.client_id}"
+        if request.account_id:
+            path += f"/{request.account_id}"
+        path += "/PASSWORD"
+        password = await vault_client.get_secret(path)
+        file_name = f".password_verification"
+        buf = io.BytesIO(password.encode("utf-8"))
+        return StreamingResponse(buf, media_type="text/plain", headers={"Content-Disposition": f"attachment; filename={file_name}"})
+        
+    except Exception as e:
+        logger.error("Unexpected error", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal server error",
         )
 
 
@@ -352,7 +372,7 @@ async def set_pwd(request: SetSecretRequest, claims: Dict[str, Any] = Depends(ve
         #     )
 
         # Set secret in Vault
-        await vault_client.set_secret(request.secret_path, request.secret_data)
+        await vault_client.set_secret(f"{request.client_id}/{request.secret_path}", request.secret_data)
 
         logger.info(
             "Secret set successfully",
@@ -361,7 +381,7 @@ async def set_pwd(request: SetSecretRequest, claims: Dict[str, Any] = Depends(ve
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
 
-        REQUEST_COUNT.labels(method="POST", endpoint="/set-secret", status="200").inc()
+        REQUEST_COUNT.labels(method="POST", endpoint="/set-pwd", status="200").inc()
         VAULT_OPERATIONS.labels(
             operation="set_secret", client_id=request.client_id, status="success"
         ).inc()
@@ -375,7 +395,7 @@ async def set_pwd(request: SetSecretRequest, claims: Dict[str, Any] = Depends(ve
         raise
     except Exception as e:
         logger.error("Unexpected error", error=str(e))
-        REQUEST_COUNT.labels(method="POST", endpoint="/set-secret", status="500").inc()
+        REQUEST_COUNT.labels(method="POST", endpoint="/set-pwd", status="500").inc()
         VAULT_OPERATIONS.labels(
             operation="set_secret", client_id=request.client_id, status="error"
         ).inc()
@@ -384,7 +404,81 @@ async def set_pwd(request: SetSecretRequest, claims: Dict[str, Any] = Depends(ve
             detail="Internal server error",
         )
     finally:
-        REQUEST_DURATION.labels(method="POST", endpoint="/set-secret").observe(
+        REQUEST_DURATION.labels(method="POST", endpoint="/set-pwd").observe(
+            time.time() - start_time
+        )
+
+
+@app.post("/set-pwds")
+async def set_pwds(request: SetPwdsRequest, claims: Dict[str, Any] = Depends(verify_jwt_token)):
+    """Set multiple secrets in Vault"""
+    start_time = time.time()
+    
+    try:
+        await vault_client.set_secret(f"{request.client_id}/{request.secret_path}", request.secret_data)
+        await vault_client.set_secret(f"{request.client_id}/{request.secret_path}/raw_password", request.raw_password)
+
+        logger.info(
+            "Secrets set successfully",
+            client_id=request.client_id,
+            secret_path=request.secret_path,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+        )
+
+        REQUEST_COUNT.labels(method="POST", endpoint="/set-pwds", status="200").inc()
+        VAULT_OPERATIONS.labels(
+            operation="set_secrets", client_id=request.client_id, status="success"
+        ).inc()
+
+        return SetPwdsResponse(
+            status="success",
+            timestamp=datetime.now(timezone.utc).isoformat(),
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Unexpected error", error=str(e))
+        REQUEST_COUNT.labels(method="POST", endpoint="/set-pwds", status="500").inc()
+        VAULT_OPERATIONS.labels(
+            operation="set_secrets", client_id=request.client_id, status="error"
+        ).inc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal server error",
+        )
+    finally:
+        REQUEST_DURATION.labels(method="POST", endpoint="/set-pwds").observe(
+            time.time() - start_time
+        )
+
+
+@app.post("/get-pwds")
+async def get_pwds(request: SecretRequest, claims: Dict[str, Any] = Depends(verify_jwt_token)):
+    """Get multiple secrets from Vault"""
+    start_time = time.time()
+    
+    try:
+        secret_data = await vault_client.get_secret(f"{request.client_id}/{request.secret_path}")
+        raw_password = await vault_client.get_secret(f"{request.client_id}/{request.secret_path}/raw_password")
+        return GetPwdsResponse(
+            status="success",
+            secret_data=secret_data,
+            raw_password=raw_password,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Unexpected error", error=str(e))
+        REQUEST_COUNT.labels(method="POST", endpoint="/get-pwds", status="500").inc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal server error",
+        )
+    finally:
+        REQUEST_DURATION.labels(method="POST", endpoint="/get-pwds").observe(
             time.time() - start_time
         )
 
@@ -403,19 +497,19 @@ async def unwrap_pwd(wrapped_token: str, claims: Dict[str, Any] = Depends(verify
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
 
-        REQUEST_COUNT.labels(method="POST", endpoint="/unwrap", status="200").inc()
+        REQUEST_COUNT.labels(method="POST", endpoint="/unwrap-pwd", status="200").inc()
 
         return {"secret": secret_data}
 
     except Exception as e:
         logger.error("Failed to unwrap token", error=str(e))
-        REQUEST_COUNT.labels(method="POST", endpoint="/unwrap", status="500").inc()
+        REQUEST_COUNT.labels(method="POST", endpoint="/unwrap-pwd", status="500").inc()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to unwrap token",
         )
     finally:
-        REQUEST_DURATION.labels(method="POST", endpoint="/unwrap").observe(
+        REQUEST_DURATION.labels(method="POST", endpoint="/unwrap-pwd").observe(
             time.time() - start_time
         )
 

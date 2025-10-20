@@ -1,7 +1,9 @@
 import httpx
+import requests
 import time
 from typing import Dict, Any
 from fastapi import HTTPException, status
+# import hvac
 
 # Vault client
 class VaultClient:
@@ -87,59 +89,38 @@ class VaultClient:
             
         headers = {"X-Vault-Token": self.token}
         try:
+            yaml_content = ""
+
             # Get all connector folders under client_id/account_id/
-            response = await self.client.get(
-                f"/v1/secret/metadata/{client_id}/{account_id}/", 
-                headers=headers
+            client_path = f"{client_id}{'/' + account_id if account_id else ''}"
+            response = await self.client.request("LIST",
+                f"{self.base_url}/v1/secret/data/{client_path}", 
+                headers=headers,
             )
             response.raise_for_status()
-            
-            result = response.json()
-            connectors = result.get("data", {}).get("keys", [])
-            print(f"Found connectors: {connectors}")
-            
-            yaml_content = "connectors:\n"
-            
-            for connector in connectors:
-                # Remove trailing slash if present
-                connector = connector.rstrip('/')
-                print(f"Processing connector: {connector}")
-                
-                # Get all secrets under client_id/account_id/connector/
-                secrets_response = await self.client.get(
-                    f"/v1/secret/metadata/{client_id}/{account_id}/{connector}/", 
-                    headers=headers
+            exchanges = [exchange.split("/")[0] for exchange in response.json().get("data", {}).get("keys", []) if exchange.endswith("/") and exchange != "SIGNING/"]
+            for exchange in exchanges:
+
+                response = await self.client.request("LIST",
+                    f"{self.base_url}/v1/secret/data/{client_path}/{exchange}/",
+                    headers=headers,
                 )
-                secrets_response.raise_for_status()
+                response.raise_for_status()
                 
-                secrets_result = secrets_response.json()
-                secret_keys = secrets_result.get("data", {}).get("keys", [])
-                print(f"Found secret keys for {connector}: {secret_keys}")
+                
+                connector = f"{exchange}"
+                yaml_content += f"connector: {connector.lower()}\n"
 
-                if secret_keys:
-                    yaml_content += f"  {connector}:\n"
-                    
-                    # Get each secret and add to YAML
-                    for secret_key in secret_keys:
-                        # Remove trailing slash if present
-                        secret_key = secret_key.rstrip('/')
-                        
-                        # skip signing-key
-                        if secret_key == "signing-key":
-                            continue
-
-                        path = f"{client_id}/{account_id}/{connector}/{secret_key}"
-                        secret_data = await self.get_secret(path)
-                        
-                        if secret_data:
-                            # If secret_data is a dict, add each key-value pair
-                            if isinstance(secret_data, dict):
-                                for key, value in secret_data.items():
-                                    yaml_content += f"    {key}: {value}\n"
-                            else:
-                                # If secret_data is a single value, use the secret_key as the key
-                                yaml_content += f"    {secret_key}: {secret_data}\n"
-            
+                keys = [key for key in response.json().get("data", {}).get("keys", []) if not key.endswith("/")]                
+                for key in keys:
+                    s_key = connector + "_" + key
+                    path = f"{client_path}/{exchange}/{key}"
+                    secret_data = await self.get_secret(path)
+                    if secret_data:
+                        yaml_content += f"{s_key.lower()}: {secret_data}\n"
+                
+                yaml_content += "\n"
+                
             return yaml_content
 
         except Exception as e:

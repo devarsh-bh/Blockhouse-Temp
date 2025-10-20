@@ -199,6 +199,7 @@ async def health_check():
 async def auth(request: AuthRequest):
     """Auth endpoint to get a JWT token"""
     try:
+        logger.warning("Auth request received", request=request)
         if not await validate_client_credentials(request.client_id, request.client_secret):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -455,6 +456,7 @@ async def get_client_yaml(request: GetClientYAMLRequest, claims: Dict[str, Any] 
         logger.info(
             "Client YAML file created successfully",
             client_id=request.client_id,
+            account_id=request.account_id,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
 
